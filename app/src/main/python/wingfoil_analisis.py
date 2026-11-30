@@ -342,8 +342,35 @@ for q in range(1, n):
     elif (cruzo and te_ > 90) or (not cruzo and tb_ > 70 and te_ - tb_ >= 45):
         intentos.append({'tipo': 'Trasluchada', 't': tq, 'lat': lat[qa], 'lon': lon[qa], 'intento': True})
 
+# 6c) GIRO DURANTE UN CORTE DE SEÑAL: la señal se corta (hasta 25 s) justo mientras girás y vuelve con el rumbo del
+#     otro lado del viento. No hay puntos del giro, así que los pasos anteriores no lo ven. Rumbo de antes = últimos
+#     8 s antes del corte; de después = de 2 a 10 s después (navegando en ambos casos). Si cambió de lado (cruzó un eje) es una maniobra:
+#     el eje sale del camino más corto; si el giro es casi de 180° (ambiguo), del desplazamiento durante el corte
+#     (terminar más abajo del viento = trasluchada, más arriba = virada). El resultado se evalúa DESPUÉS del corte.
+gap_giros = []
+for q in range(1, n):
+    if seg[q] == seg[q-1] or seg[q-1] not in corte or t[q] - t[q-1] > 25: continue
+    qa, qb = q - 1, q
+    # solo puntos navegando (>= velocidad mínima de entrada); los 2 primeros s después del corte se saltean porque el GPS
+    # al volver da saltos de posición. Si después del corte quedaste parado, no hay giro que medir (eso es una caída).
+    hb_ = _hprom(t[qa]-8, t[qa], seg[qa], V_ENT_MIN); ha_ = _hprom(t[qb]+2, t[qb]+10, seg[qb], V_ENT_MIN)
+    if hb_ is None or ha_ is None: continue
+    if _lado(hb_) == _lado(ha_): continue
+    d_ = ((ha_ - hb_) + 180) % 360 - 180
+    if abs(d_) < 60: continue
+    if abs(d_) <= 150:
+        a_ = contains(hb_, d_, WIND_FROM); b_ = contains(hb_, d_, DOWNWIND)
+        ty_ = 'Virada' if a_ and not b_ else 'Trasluchada' if b_ and not a_ else None
+    else:
+        dx_ = (lon[qb] - lon[qa]) * math.cos(math.radians(lat[qa])) * 111320.0; dy_ = (lat[qb] - lat[qa]) * 110574.0
+        barlo_ = dx_ * math.sin(math.radians(WIND_FROM)) + dy_ * math.cos(math.radians(WIND_FROM))
+        ty_ = 'Virada' if barlo_ > 0 else 'Trasluchada'
+    if ty_ is None: continue
+    gap_giros.append({'tipo': ty_, 't': (t[qa] + t[qb]) / 2, 'lat': lat[qa], 'lon': lon[qa], 'gap_giro': True, 'qa': qa, 'qb': qb})
+
 # 7) UNIÓN, deduplicado (<15 s), velocidades, COMPLETA/FALLIDA, filtro de entrada (wingfoil >= 6 kn, windsurf >= 4 kn)
 allm = [m for m in caidas if m['t']-T0 > 90] + cand
+allm += [m for m in gap_giros if not any(abs(m['t'] - x['t']) < 15 for x in allm)]
 # un intento cuenta solo si no hay otra maniobra detectada en los 15 s anteriores (si la hay, la caída ya es de esa)
 allm += [m for m in intentos if not any(0 <= m['t'] - x['t'] < 15 or abs(m['t'] - x['t']) < 8 for x in allm)]
 allm.sort(key=lambda m: m['t'])
@@ -419,6 +446,29 @@ def parada(ta, tb, vlim, dmin, sg):         # ¿hay una racha con velocidad < vl
     return False
 fin = []
 for m in dd:
+    if m.get('gap_giro'):
+        # giro durante un corte de señal: entrada = 40 m antes del corte; salida y resultado = después del corte
+        ia, ib = m['qa'], m['qb']
+        SG = seg[ia]; vi = avg(cd[ia]-40, cd[ia])
+        if vi is None or vi < V_ENT_MIN: continue
+        SG = seg[ib]; c0 = cd[ib]; vo = avg(c0, c0+40)
+        fin_seg = max(cd[q] for q in range(ib, n) if seg[q] == SG)
+        cayo_agua = SG in corte and fin_seg < c0 + 40
+        if WS:
+            caida_ = (parada(t[ib], t[ib]+60, 1.5, 12, SG) if m['tipo'] == 'Virada' else parada(t[ib], t[ib]+40, 2.0, 6, SG))
+        else:
+            caida_ = blanco(c0, c0+40)
+        h_in = avgh(t[ia]-10, t[ia]-3, seg[ia]) or bb(ia, 20); h_out = avgh(t[ib]+3, t[ib]+10, seg[ib]) or ba(ib, 20)
+        ai_ = None if h_in is None else round(twa(h_in)); ao_ = None if h_out is None else round(twa(h_out))
+        if m['tipo'] == 'Trasluchada':
+            ai_, ao_ = (None if ai_ is None else 180 - ai_), (None if ao_ is None else 180 - ao_)
+        m.update({'ang_in': ai_, 'ang_out': ao_, 'amura': None if h_in is None else ('estribor' if 0 < (WIND_FROM - h_in) % 360 < 180 else 'babor'),
+                  'dur': None, 'radio': None, 'vmin': None, 'barlo': None, 't_rec': None, 'ti': None, 'tf': None,
+                  'resultado': 'Fallida' if (caida_ or cayo_agua) else 'Completa', 'v_in': vi, 'v_out': vo,
+                  'nota': f"giro durante un corte de señal ({t[ib]-t[ia]:.0f} s)" + (' y caída al salir' if caida_ else ' y nuevo corte al salir' if cayo_agua else ''),
+                  'toque': False, 'planeo': None, 'lat': lat[ia], 'lon': lon[ia]})
+        for k_ in ('qa', 'qb'): m.pop(k_, None)
+        fin.append(m); continue
     i = min(range(n), key=lambda q: abs(t[q]-m['t'])); c0 = cd[i]; SG = seg[i]
     vi = avg(c0-40, c0); vo = avg(c0, c0+40)
     if vi is None or vi < V_ENT_MIN: continue      # no venía navegando (wingfoil: no estaba foileando)
