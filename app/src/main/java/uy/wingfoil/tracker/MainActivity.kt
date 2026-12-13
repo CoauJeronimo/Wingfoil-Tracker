@@ -117,6 +117,10 @@ class MainActivity : Activity() {
         }
         root.addView(btnMain)
 
+        root.addView(button("📂  Mis análisis", Color.rgb(56, 189, 248)).apply {
+            setOnClickListener { MisAnalisis.mostrar(this@MainActivity) }
+        })
+
         root.addView(button("Checklist de Equipamiento", card, Color.rgb(46, 229, 157)).apply {
             textSize = 17f
             setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_checklist, 0, 0, 0)
